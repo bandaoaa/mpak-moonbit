@@ -1,0 +1,5 @@
+import {
+  "bandaoaa/mpak-moonbit/src" @mpak,
+}
+
+pkgtype(kind: "executable")
