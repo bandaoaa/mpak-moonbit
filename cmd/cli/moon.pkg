@@ -1,0 +1,7 @@
+import {
+  "bandaoaa/mpak-moonbit/src" @mpak,
+  "moonbitlang/core/env",
+  "moonbitlang/core/async/fs",
+}
+
+pkgtype(kind: "executable")
