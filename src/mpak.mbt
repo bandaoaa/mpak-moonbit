@@ -491,3 +491,15 @@ pub fn Archive::paths(self : Archive) -> Array[String] {
 pub fn Archive::node_count(self : Archive) -> Int32 {
   self.nodes.length()
 }
+
+///|
+/// 把 MpakError 格式化成一行可读文本，CLI 报错使用。
+pub fn error_message(err : MpakError) -> String {
+  match err {
+    BadMagic => "bad magic (not an mpak file)"
+    UnsupportedVersion(v) => "unsupported version \{v}"
+    CrcMismatch => "crc mismatch (file corrupted)"
+    Truncated => "file truncated"
+    InvalidData(msg) => "invalid data: \{msg}"
+  }
+}
