@@ -18,7 +18,7 @@
 
 ```bash
 moon check        # 类型检查
-moon test         # 运行测试（6 个：往返、缺失路径、子树、损坏检测等）
+moon test         # 运行测试（9 个：往返、缺失路径、子树、损坏检测、JSON 编解码等）
 moon run cmd/main # 运行示例：打包戒指资源树并按路径读回
 ```
 
@@ -30,7 +30,37 @@ nodes: 7
 info/effect/path = Effect/CharacterEff.img/1112916
 ```
 
-## 用法
+## CLI
+
+```bash
+moon run cmd/cli -- pack   examples/ring.json ring.mpak   # JSON 描述 -> .mpak
+moon run cmd/cli -- verify ring.mpak                      # 校验 magic/版本/CRC
+moon run cmd/cli -- list   ring.mpak                      # 列出全部路径
+moon run cmd/cli -- get    ring.mpak info/effect/path     # 按路径读值
+moon run cmd/cli -- unpack ring.mpak ring.json            # .mpak -> JSON 描述
+```
+
+实际输出：
+
+```
+$ moon run cmd/cli -- pack examples/ring.json ring.mpak
+packed examples/ring.json -> ring.mpak (475 bytes)
+$ moon run cmd/cli -- verify ring.mpak
+ok: ring.mpak (11 nodes, crc verified)
+$ moon run cmd/cli -- get ring.mpak info/effect/path
+Effect/CharacterEff.img/1112916
+$ moon run cmd/cli -- get ring.mpak info/effect/z
+-1
+```
+
+JSON 描述格式见 `examples/ring.json`：每个节点含 `name`、`type`
+（none/integer/real/string/vector/bitmap/audio）、可选 `value`
+（vector 为 `[x, y]`，bitmap/audio 为 hex 字符串）和可选 `children`。
+`unpack` 输出同格式 JSON，重新 `pack` 得到字节一致的 .mpak（已验证）。
+路径不存在或文件损坏时 CLI 以非零状态退出并打印原因，如
+`error: invalid mpak file ring.mpak: crc mismatch (file corrupted)`。
+
+## 库用法
 
 ```moonbit
 let tree = @mpak.Node::dir("01112916.img", [
@@ -70,14 +100,17 @@ flags bit0 预留表示 blob 压缩；v1 未压缩（flags=0）。早期 Python 
 
 ```
 src/mpak.mbt         库实现：节点模型、打包、解析、路径索引、CRC32
-src/mpak_wbtest.mbt  测试
+src/codec.mbt        节点树 <-> JSON 描述转换、值格式化
+src/mpak_wbtest.mbt  核心库测试
+src/codec_wbtest.mbt JSON 编解码测试
 cmd/main/main.mbt    可运行示例（moon run cmd/main）
-examples/ring.json   示例资源树（JSON 描述，CLI 的输入格式草案）
+cmd/cli/main.mbt     CLI：pack / unpack / list / verify / get
+examples/ring.json   示例资源树（JSON 描述，CLI 输入格式）
 ```
 
 ## 路线图
 
-- [ ] CLI：pack / unpack / list / verify / get（从 JSON 描述打包）
+- [x] CLI：pack / unpack / list / verify / get（从 JSON 描述打包）
 - [ ] blob 压缩（flags bit0）
 - [ ] 路径索引落盘，打开时免构建
 - [ ] 与 C++ 客户端读取后端对接验证
