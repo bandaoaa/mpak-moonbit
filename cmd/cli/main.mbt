@@ -2,27 +2,53 @@
 /// mpak 命令行工具。
 ///
 /// 用法：
-///   moon run cmd/cli -- pack   <input.json>  <output.mpak>
-///   moon run cmd/cli -- unpack <input.mpak>  <output.json>
+///   moon run cmd/cli -- pack   [--compress|--no-compress] [--no-index]
+///                              <input.json> <output.mpak>
+///   moon run cmd/cli -- unpack <input.mpak> <output.json>
 ///   moon run cmd/cli -- list   <input.mpak>
 ///   moon run cmd/cli -- verify <input.mpak>
-///   moon run cmd/cli -- get    <input.mpak>  <path>
+///   moon run cmd/cli -- get    <input.mpak> <path>
+///   moon run cmd/cli -- help
+///
+/// 成功退出码 0；参数错误退出码 2；文件/数据错误退出码 1。
 
 ///|
 fn usage() -> Unit {
   println("mpak - binary resource-pack tool")
+  println("")
   println("usage:")
-  println("  mpak pack   <input.json> <output.mpak>")
+  println(
+    "  mpak pack [--compress|--no-compress] [--no-index] <input.json> <output.mpak>",
+  )
   println("  mpak unpack <input.mpak> <output.json>")
-  println("  mpak list   <input.mpak>")
+  println("  mpak list <input.mpak>")
   println("  mpak verify <input.mpak>")
-  println("  mpak get    <input.mpak> <path>")
+  println("  mpak get <input.mpak> <path>")
+  println("  mpak help")
+  println("")
+  println("pack options:")
+  println("  --compress     compress the blob with zlib (default;")
+  println("                 falls back to stored when it does not shrink)")
+  println("  --no-compress  store the blob uncompressed")
+  println("  --no-index     do not persist the path index")
+  println("")
+  println("examples:")
+  println("  mpak pack examples/ring.json ring.mpak")
+  println("  mpak verify ring.mpak")
+  println("  mpak get ring.mpak info/effect/path")
 }
 
 ///|
 fn[T] fail(message : String) -> T {
   println("error: \{message}")
   @env.exit(1)
+}
+
+///|
+fn[T] fail_usage(message : String) -> T {
+  println("error: \{message}")
+  println("run `mpak help` for usage")
+  @env.exit(2)
 }
 
 ///|
@@ -36,7 +62,9 @@ async fn load_archive(path : String) -> @mpak.Archive {
 ///|
 async fn run(args : Array[String]) -> Unit {
   // args 含可执行文件前缀，找第一个已知子命令的位置。
-  let commands = ["pack", "unpack", "list", "verify", "get", "help"]
+  let commands = [
+    "pack", "unpack", "list", "verify", "get", "help", "--help", "-h",
+  ]
   let mut start = -1
   for i, arg in args {
     if commands.contains(arg) {
@@ -46,31 +74,54 @@ async fn run(args : Array[String]) -> Unit {
   }
   if start < 0 {
     usage()
-    return
+    @env.exit(2)
   }
   let cmd = args[start]
   let rest = [ for i in (start + 1)..<args.length() => args[i] ]
   match cmd {
-    "help" => usage()
+    "help" | "--help" | "-h" => usage()
     "pack" => {
-      if rest.length() != 2 {
-        fail("pack needs <input.json> <output.mpak>")
+      let mut compress = true
+      let mut persist_index = true
+      let positional : Array[String] = []
+      for arg in rest {
+        match arg {
+          "--compress" => compress = true
+          "--no-compress" => compress = false
+          "--no-index" => persist_index = false
+          _ =>
+            if arg.length() > 1 && arg[0].to_int() == '-'.to_int() {
+              fail_usage("unknown pack option: \{arg}")
+            } else {
+              positional.push(arg)
+            }
+        }
       }
-      let text = @fs.read_text(rest[0]) catch {
-        _ => fail("cannot read \{rest[0]}")
+      if positional.length() != 2 {
+        fail_usage("pack needs <input.json> <output.mpak>")
+      }
+      let text = @fs.read_text(positional[0]) catch {
+        _ => fail("cannot read \{positional[0]}")
       }
       let tree = @mpak.node_from_json_text(text) catch {
         err => fail("bad node description: \{@mpak.error_message(err)}")
       }
-      let data = @mpak.pack(tree)
-      @fs.write_binary(rest[1], data) catch {
-        _ => fail("cannot write \{rest[1]}")
+      let data = @mpak.pack_with(
+        tree,
+        @mpak.PackOptions::new(compress~, persist_index~),
+      ) catch {
+        err => fail("cannot pack: \{@mpak.error_message(err)}")
       }
-      println("packed \{rest[0]} -> \{rest[1]} (\{data.length()} bytes)")
+      @fs.write_binary(positional[1], data) catch {
+        _ => fail("cannot write \{positional[1]}")
+      }
+      println(
+        "packed \{positional[0]} -> \{positional[1]} (\{data.length()} bytes)",
+      )
     }
     "unpack" => {
       if rest.length() != 2 {
-        fail("unpack needs <input.mpak> <output.json>")
+        fail_usage("unpack needs <input.mpak> <output.json>")
       }
       let archive = load_archive(rest[0])
       let root = archive.get_node("").unwrap()
@@ -83,7 +134,7 @@ async fn run(args : Array[String]) -> Unit {
     }
     "list" => {
       if rest.length() != 1 {
-        fail("list needs <input.mpak>")
+        fail_usage("list needs <input.mpak>")
       }
       let archive = load_archive(rest[0])
       for path in archive.paths() {
@@ -94,14 +145,22 @@ async fn run(args : Array[String]) -> Unit {
     }
     "verify" => {
       if rest.length() != 1 {
-        fail("verify needs <input.mpak>")
+        fail_usage("verify needs <input.mpak>")
       }
       let archive = load_archive(rest[0])
-      println("ok: \{rest[0]} (\{archive.node_count()} nodes, crc verified)")
+      let compression = if archive.is_compressed() { "zlib" } else { "stored" }
+      let index = if archive.has_persisted_index() {
+        "persisted index"
+      } else {
+        "built index"
+      }
+      println(
+        "ok: \{rest[0]} (v\{archive.version()}, \{archive.node_count()} nodes, \{compression}, \{index}, crc verified)",
+      )
     }
     "get" => {
       if rest.length() != 2 {
-        fail("get needs <input.mpak> <path>")
+        fail_usage("get needs <input.mpak> <path>")
       }
       let archive = load_archive(rest[0])
       match archive.get(rest[1]) {
