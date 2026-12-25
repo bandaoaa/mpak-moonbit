@@ -2,7 +2,7 @@
 // 并同步修改 cmd/main/moon.pkg 里的 import 路径。
 name = "bandaoaa/mpak-moonbit"
 
-version = "0.1.0"
+version = "0.2.0"
 
 readme = "README.md"
 
