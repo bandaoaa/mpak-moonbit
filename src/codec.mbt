@@ -54,13 +54,86 @@ fn json_field(obj : Map[String, @json.Json], key : String) -> @json.Json? {
 }
 
 ///|
-fn node_from_json(json : @json.Json) -> Node raise MpakError {
+/// 从 JSON 数字的原始文本精确解析 Int64（避免 Double 精度丢失）。
+/// 文本含小数点/指数时返回 None，交给调用方走浮点路径校验。
+fn parse_i64_text(text : String) -> Int64? {
+  if text == "-9223372036854775808" {
+    return Some(-9223372036854775807L - 1L)
+  }
+  let mut i = 0
+  let mut neg = false
+  if i < text.length() && text[i].to_int() == '-'.to_int() {
+    neg = true
+    i += 1
+  }
+  if i >= text.length() {
+    return None
+  }
+  let mut value : Int64 = 0L
+  while i < text.length() {
+    let c = text[i].to_int()
+    if c < '0'.to_int() || c > '9'.to_int() {
+      return None
+    }
+    let digit = (c - '0'.to_int()).to_int64()
+    // 溢出检查：value*10+digit 不得超过 Int64 范围。
+    if value > (9223372036854775807L - digit) / 10L {
+      return None
+    }
+    value = value * 10L + digit
+    i += 1
+  }
+  Some(if neg { -value } else { value })
+}
+
+///|
+fn json_to_i64(json : @json.Json) -> Int64? {
+  match json {
+    Number(n, repr~) =>
+      match repr {
+        Some(text) =>
+          match parse_i64_text(text) {
+            Some(v) => Some(v)
+            // 含小数点/指数的写法（如 1.0、1e3）走浮点整数校验；
+            // 纯整数文本解析失败即溢出，直接拒绝。
+            None =>
+              if text.contains(".") || text.contains("e") || text.contains("E") {
+                if n == n.trunc() &&
+                  n >= -9223372036854775808.0 &&
+                  n < 9223372036854775808.0 {
+                  Some(n.to_int64())
+                } else {
+                  None
+                }
+              } else {
+                None
+              }
+          }
+        None =>
+          if n == n.trunc() &&
+            n >= -9223372036854775808.0 &&
+            n < 9223372036854775808.0 {
+            Some(n.to_int64())
+          } else {
+            None
+          }
+      }
+    _ => None
+  }
+}
+
+///|
+fn node_from_json(json : @json.Json, depth : Int32) -> Node raise MpakError {
+  if depth > MAX_DEPTH {
+    raise InvalidData("JSON tree deeper than \{MAX_DEPTH}")
+  }
   match json {
     Object(obj) => {
       let name = match json_field(obj, "name") {
         Some(String(s)) => s
         _ => raise InvalidData("node missing string field \"name\"")
       }
+      validate_name(name)
       let ty = match json_field(obj, "type") {
         Some(String(s)) => s
         _ => "none"
@@ -70,8 +143,14 @@ fn node_from_json(json : @json.Json) -> Node raise MpakError {
         "none" => None
         "integer" =>
           match value_json {
-            Some(Number(n, ..)) => Integer(n.to_int64())
-            _ => raise InvalidData("integer node \{name} needs numeric value")
+            Some(v) =>
+              match json_to_i64(v) {
+                Some(n) => Integer(n)
+                None =>
+                  raise InvalidData("integer node \{name} needs an Int64 value")
+              }
+            None =>
+              raise InvalidData("integer node \{name} needs numeric value")
           }
         "real" =>
           match value_json {
@@ -85,8 +164,21 @@ fn node_from_json(json : @json.Json) -> Node raise MpakError {
           }
         "vector" =>
           match value_json {
-            Some(Array([Number(x, ..), Number(y, ..)])) =>
-              Vector(x.to_int(), y.to_int())
+            Some(Array([jx, jy])) =>
+              match (json_to_i64(jx), json_to_i64(jy)) {
+                (Some(x), Some(y)) =>
+                  if x >= -2147483648L &&
+                    x <= 2147483647L &&
+                    y >= -2147483648L &&
+                    y <= 2147483647L {
+                    Vector(x.to_int(), y.to_int())
+                  } else {
+                    raise InvalidData(
+                      "vector node \{name} component out of Int32 range",
+                    )
+                  }
+                _ => raise InvalidData("vector node \{name} needs [x, y] value")
+              }
             _ => raise InvalidData("vector node \{name} needs [x, y] value")
           }
         "bitmap" =>
@@ -103,10 +195,14 @@ fn node_from_json(json : @json.Json) -> Node raise MpakError {
       }
       let children : Array[Node] = []
       match json_field(obj, "children") {
-        Some(Array(items)) =>
-          for item in items {
-            children.push(node_from_json(item))
+        Some(Array(items)) => {
+          if items.length() > 65535 {
+            raise InvalidData("too many children under \{name}")
           }
+          for item in items {
+            children.push(node_from_json(item, depth + 1))
+          }
+        }
         Some(_) => raise InvalidData("children of \{name} must be an array")
         None => ()
       }
@@ -120,7 +216,7 @@ fn node_from_json(json : @json.Json) -> Node raise MpakError {
 /// 从 JSON 文本解析节点树（CLI `pack` 的输入）。
 pub fn node_from_json_text(text : String) -> Node raise MpakError {
   let json = @json.parse(text) catch { _ => raise InvalidData("invalid JSON") }
-  node_from_json(json)
+  node_from_json(json, 0)
 }
 
 ///|
@@ -129,7 +225,8 @@ fn node_to_json(node : Node) -> @json.Json {
   obj["name"] = @json.Json::string(node.name)
   let (ty, value) : (String, @json.Json?) = match node.value {
     None => ("none", None)
-    Integer(v) => ("integer", Some(@json.Json::number(v.to_double())))
+    Integer(v) =>
+      ("integer", Some(@json.Json::number(v.to_double(), repr=v.to_string())))
     Real(v) => ("real", Some(@json.Json::number(v)))
     Str(s) => ("string", Some(@json.Json::string(s)))
     Vector(x, y) =>
