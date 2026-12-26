@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check and test
+        run: |
+          moon version --all
+          moon update
+          moon check --deny-warn
+          moon test
+
+      - name: CLI smoke test
+        run: |
+          moon run cmd/cli -- pack examples/ring.json ring.mpak
+          moon run cmd/cli -- verify ring.mpak
+          test "$(moon run cmd/cli -- get ring.mpak info/effect/path)" = "Effect/CharacterEff.img/1112916"
+
+      - name: C++ reader smoke test
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zlib1g-dev
+          g++ -std=c++17 -O2 -Wall -Wextra examples/cpp/main.cpp -lz -o mpak_cpp_example
+          ./mpak_cpp_example ring.mpak info/effect/path info/effect/z
